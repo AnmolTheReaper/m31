@@ -9,7 +9,7 @@ on:
         options: [aosp, oneui]
         default: oneui
       droidspaces:
-        description: "Add Droidspaces support "
+        description: "Add Droidspaces support"
         type: boolean
         default: true
 
@@ -34,7 +34,6 @@ jobs:
         working-directory: kernel
         run: |
           cat >> arch/arm64/configs/exynos9611-m31_defconfig <<'EOF'
-          CONFIG_LOCALVERSION="-yoianmol-OneUI"
           CONFIG_DEBUG_FS=y
           CONFIG_RT_GROUP_SCHED=y
           CONFIG_S3C2410_WATCHDOG=y
@@ -65,6 +64,20 @@ jobs:
           CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
           # CONFIG_ANDROID_PARANOID_NETWORK is not set
           EOF
+
+      - name: Fix Wi-Fi bug and set kernel name
+        working-directory: kernel
+        run: |
+          python3 - <<'EOF'
+          p = 'drivers/net/wireless/scsc/mgt.c'
+          s = open(p).read()
+          a = '#ifdef CONFIG_SCSC_WLBTD\n\t\t/* Pass the buffer & size to mmap interface */\n'
+          assert a in s, 'mgt.c changed, fix not applied'
+          open(p, 'w').write(s.replace(a, a + '\t\tint ret;\n\n', 1))
+          EOF
+          echo 'CONFIG_LOCALVERSION="-Anmol-Kernel"' >> arch/arm64/configs/exynos9611-m31_defconfig
+          sed -i 's/Everline Kernel/Anmol Kernel/' build_kernel.py AnyKernel3/anykernel.sh
+          sed -i 's/Everline-KSUN_/Anmol-Kernel_/' build_kernel.py
 
       - name: Build
         working-directory: kernel
