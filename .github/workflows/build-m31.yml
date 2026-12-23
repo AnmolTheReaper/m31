@@ -1,0 +1,91 @@
+name: Build M31 kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Config variant"
+        type: choice
+        options: [aosp, oneui]
+        default: oneui
+      droidspaces:
+        description: "Add Droidspaces support "
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-12 lld-12 llvm-12 bc bison flex libssl-dev libelf-dev \
+            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi python3
+
+      - name: Get kernel source
+        run: |
+          git clone --depth=1 -b lineage-24.0 \
+            https://github.com/Parbindar7/android_kernel_samsung_universal9611 kernel
+          ln -s /usr/lib/llvm-12 kernel/toolchain
+
+      - name: Apply One UI settings
+        if: inputs.variant == 'oneui'
+        working-directory: kernel
+        run: |
+          cat >> arch/arm64/configs/exynos9611-m31_defconfig <<'EOF'
+          CONFIG_LOCALVERSION="-yoianmol-OneUI"
+          CONFIG_DEBUG_FS=y
+          CONFIG_RT_GROUP_SCHED=y
+          CONFIG_S3C2410_WATCHDOG=y
+          CONFIG_SCSC_WLBTD=y
+          CONFIG_SCSC_WRITE_INFO_FILE_WLBTD=y
+          CONFIG_SCSC_AP_INTERFACE_NAME="swlan0"
+          CONFIG_SCSC_WLAN_MAC_ADDRESS_FILENAME="/efs/wifi/.mac.info"
+          # CONFIG_SCSC_WLAN_MHS_STATIC_INTERFACE is not set
+          CONFIG_USB_OLD_CONFIGFS=y
+          EOF
+
+      - name: Add Droidspaces support
+        if: inputs.droidspaces
+        working-directory: kernel
+        run: |
+          git clone --depth=1 https://github.com/ravindu644/Droidspaces-OSS ../ds
+          for p in ../ds/Documentation/resources/kernel-patches/non-GKI/*.patch; do
+            patch -p1 --forward < "$p"
+          done
+          cat >> arch/arm64/configs/exynos9611-m31_defconfig <<'EOF'
+          CONFIG_SYSVIPC=y
+          CONFIG_POSIX_MQUEUE=y
+          CONFIG_IPC_NS=y
+          CONFIG_PID_NS=y
+          CONFIG_UTS_NS=y
+          CONFIG_DEVTMPFS=y
+          CONFIG_CGROUP_DEVICE=y
+          CONFIG_CGROUP_PIDS=y
+          CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+          # CONFIG_ANDROID_PARANOID_NETWORK is not set
+          EOF
+
+      - name: Build
+        working-directory: kernel
+        run: python3 build_kernel.py --target m31
+
+      - name: Keep the phone's own dtb and dtbo
+        working-directory: kernel
+        run: zip -d out/*.zip dtb dtbo.img
+
+      - name: Show final config
+        working-directory: kernel
+        run: |
+          grep -E 'LOCALVERSION=|SCSC_AP_INTERFACE|SCSC_WLBTD|USB_OLD_CONFIGFS|SYSVIPC|IPC_NS' out/.config || true
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: m31-${{ inputs.variant }}-droidspaces-${{ inputs.droidspaces }}
+          path: |
+            kernel/out/*.zip
+            kernel/out/.config
+          include-hidden-files: true
+          if-no-files-found: error
