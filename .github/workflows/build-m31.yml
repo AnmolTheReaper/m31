@@ -51,9 +51,8 @@ jobs:
         working-directory: kernel
         run: |
           git clone --depth=1 https://github.com/ravindu644/Droidspaces-OSS ../ds
-          for p in ../ds/Documentation/resources/kernel-patches/non-GKI/*.patch; do
-            patch -p1 --forward < "$p"
-          done
+          # Patch 01 is skipped: this kernel has no xt_qtaguid.c
+          patch -p1 --forward < ../ds/Documentation/resources/kernel-patches/non-GKI/02.*.patch
           cat >> arch/arm64/configs/exynos9611-m31_defconfig <<'EOF'
           CONFIG_SYSVIPC=y
           CONFIG_POSIX_MQUEUE=y
