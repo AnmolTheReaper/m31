@@ -1,103 +1,74 @@
-name: Build M31 kernel
+name: Build yoianmol kernel (M31)
 
 on:
   workflow_dispatch:
-    inputs:
-      variant:
-        description: "Config variant"
-        type: choice
-        options: [aosp, oneui]
-        default: oneui
-      droidspaces:
-        description: "Add Droidspaces support"
-        type: boolean
-        default: true
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: stock
+            branch: lineage-24.0
+          - variant: ksu
+            branch: lineage-24.0-KSUN
+    name: ${{ matrix.variant }}
+
     steps:
-      - name: Install tools
+      - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-12 lld-12 llvm-12 bc bison flex libssl-dev libelf-dev \
-            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi python3
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip \
+            python3 device-tree-compiler binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi
 
-      - name: Get kernel source
+      - name: Clone kernel source
         run: |
-          git clone --depth=1 -b lineage-24.0 \
-            https://github.com/Parbindar7/android_kernel_samsung_universal9611 kernel
-          ln -s /usr/lib/llvm-12 kernel/toolchain
+          git clone --depth=1 -b ${{ matrix.branch }} \
+            https://github.com/Parbindar7/android_kernel_samsung_universal9611.git kernel
 
-      - name: Apply One UI settings
-        if: inputs.variant == 'oneui'
+      - name: Get KernelSU Next
+        if: matrix.variant == 'ksu'
+        working-directory: kernel
+        run: git submodule update --init KernelSU-Next
+
+      - name: Get Clang toolchain
         working-directory: kernel
         run: |
-          cat >> arch/arm64/configs/exynos9611-m31_defconfig <<'EOF'
-          CONFIG_DEBUG_FS=y
-          CONFIG_RT_GROUP_SCHED=y
-          CONFIG_S3C2410_WATCHDOG=y
-          CONFIG_SCSC_WLBTD=y
-          CONFIG_SCSC_WRITE_INFO_FILE_WLBTD=y
-          CONFIG_SCSC_AP_INTERFACE_NAME="swlan0"
-          CONFIG_SCSC_WLAN_MAC_ADDRESS_FILENAME="/efs/wifi/.mac.info"
-          # CONFIG_SCSC_WLAN_MHS_STATIC_INTERFACE is not set
-          CONFIG_USB_OLD_CONFIGFS=y
-          EOF
+          git clone --depth=1 -b lineage-20.0 \
+            https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git toolchain
+          ./toolchain/bin/clang --version
 
-      - name: Add Droidspaces support
-        if: inputs.droidspaces
+      - name: Rename kernel to yoianmol
         working-directory: kernel
         run: |
-          git clone --depth=1 https://github.com/ravindu644/Droidspaces-OSS ../ds
-          # Patch 01 is skipped: this kernel has no xt_qtaguid.c
-          patch -p1 --forward < ../ds/Documentation/resources/kernel-patches/non-GKI/02.*.patch
-          cat >> arch/arm64/configs/exynos9611-m31_defconfig <<'EOF'
-          CONFIG_SYSVIPC=y
-          CONFIG_POSIX_MQUEUE=y
-          CONFIG_IPC_NS=y
-          CONFIG_PID_NS=y
-          CONFIG_UTS_NS=y
-          CONFIG_DEVTMPFS=y
-          CONFIG_CGROUP_DEVICE=y
-          CONFIG_CGROUP_PIDS=y
-          CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
-          # CONFIG_ANDROID_PARANOID_NETWORK is not set
-          EOF
-
-      - name: Fix Wi-Fi bug and set kernel name
-        working-directory: kernel
-        run: |
-          python3 - <<'EOF'
-          p = 'drivers/net/wireless/scsc/mgt.c'
-          s = open(p).read()
-          a = '#ifdef CONFIG_SCSC_WLBTD\n\t\t/* Pass the buffer & size to mmap interface */\n'
-          assert a in s, 'mgt.c changed, fix not applied'
-          open(p, 'w').write(s.replace(a, a + '\t\tint ret;\n\n', 1))
-          EOF
-          echo 'CONFIG_LOCALVERSION="-Anmol-Kernel"' >> arch/arm64/configs/exynos9611-m31_defconfig
-          sed -i 's/Everline Kernel/Anmol Kernel/' build_kernel.py AnyKernel3/anykernel.sh
-          sed -i 's/Everline-KSUN_/Anmol-Kernel_/' build_kernel.py
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-yoianmol-${{ matrix.variant }}"/' \
+            arch/arm64/configs/exynos9611-m31_defconfig
+          sed -i 's/^kernel.string=.*/kernel.string=yoianmol Kernel (${{ matrix.variant }})/' \
+            AnyKernel3/anykernel.sh
+          sed -i -e 's/Everline-KSUN_/yoianmol-${{ matrix.variant }}_/' \
+            -e 's/Everline Kernel/yoianmol Kernel/' build_kernel.py
 
       - name: Build
         working-directory: kernel
         run: python3 build_kernel.py --target m31
 
-      - name: Keep the phone's own dtb and dtbo
-        working-directory: kernel
-        run: zip -d out/*.zip dtb dtbo.img
-
-      - name: Show final config
+      - name: Check KernelSU setting
         working-directory: kernel
         run: |
-          grep -E 'LOCALVERSION=|SCSC_AP_INTERFACE|SCSC_WLBTD|USB_OLD_CONFIGFS|SYSVIPC|IPC_NS' out/.config || true
+          if [ "${{ matrix.variant }}" = "ksu" ]; then
+            grep -x 'CONFIG_KSU=y' out/.config
+            grep -x 'CONFIG_KSU_MANUAL_HOOK=y' out/.config
+          else
+            ! grep -x 'CONFIG_KSU=y' out/.config
+          fi
 
-      - name: Upload
+      - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: m31-${{ inputs.variant }}-droidspaces-${{ inputs.droidspaces }}
-          path: |
-            kernel/out/*.zip
-            kernel/out/.config
-          include-hidden-files: true
+          name: yoianmol-m31-${{ matrix.variant }}
+          path: kernel/out/yoianmol-*.zip
           if-no-files-found: error
